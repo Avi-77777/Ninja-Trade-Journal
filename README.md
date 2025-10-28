@@ -1,0 +1,1 @@
+# Ninja-Trade-Journal
