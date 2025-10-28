@@ -1,11 +1,8 @@
-// Trade Journal API Backend - Node.js with Express
-// Install dependencies: npm install express body-parser cors mongoose dotenv
-
+// Trade Journal API Backend - Fixed for Railway
 const express = require('express');
 const bodyParser = require('body-parser');
 const cors = require('cors');
 const mongoose = require('mongoose');
-require('dotenv').config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,12 +13,18 @@ app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 
 // MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/tradejournal', {
-  useNewUrlParser: true,
-  useUnifiedTopology: true
-})
-.then(() => console.log('MongoDB Connected'))
-.catch(err => console.error('MongoDB Connection Error:', err));
+const connectDB = async () => {
+  try {
+    const mongoURI = process.env.MONGODB_URI || process.env.MONGO_URL || 'mongodb://localhost:27017/tradejournal';
+    await mongoose.connect(mongoURI);
+    console.log('MongoDB Connected Successfully');
+  } catch (err) {
+    console.error('MongoDB Connection Error:', err);
+    setTimeout(connectDB, 5000);
+  }
+};
+
+connectDB();
 
 // Trade Schema
 const tradeSchema = new mongoose.Schema({
@@ -37,8 +40,9 @@ const tradeSchema = new mongoose.Schema({
   account: String,
   orderType: String,
   executionType: String,
+  isEntry: Boolean,
+  isExit: Boolean,
   
-  // Journal specific fields
   entryPrice: Number,
   exitPrice: Number,
   pnl: Number,
@@ -48,7 +52,6 @@ const tradeSchema = new mongoose.Schema({
   notes: String,
   screenshots: [String],
   
-  // Metadata
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
@@ -69,11 +72,13 @@ const positionClosedSchema = new mongoose.Schema({
 
 const PositionClosed = mongoose.model('PositionClosed', positionClosedSchema);
 
-// Routes
-
 // Health check
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  res.json({ 
+    status: 'ok', 
+    timestamp: new Date().toISOString(),
+    mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'
+  });
 });
 
 // Get all trades
@@ -126,16 +131,13 @@ app.post('/api/trades', async (req, res) => {
   try {
     const tradeData = req.body;
     
-    // Check if trade already exists
     let trade = await Trade.findOne({ tradeId: tradeData.tradeId });
     
     if (trade) {
-      // Update existing trade
       Object.assign(trade, tradeData);
       trade.updatedAt = new Date();
       await trade.save();
     } else {
-      // Create new trade
       trade = new Trade(tradeData);
       await trade.save();
     }
@@ -159,11 +161,10 @@ app.put('/api/trades/:tradeId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Trade not found' });
     }
     
-    // Update fields
     if (setup) trade.setup = setup;
     if (mistakes) trade.mistakes = mistakes;
     if (emotions) trade.emotions = emotions;
-    if (notes) trade.notes = notes;
+    if (notes !== undefined) trade.notes = notes;
     if (pnl !== undefined) trade.pnl = pnl;
     if (entryPrice) trade.entryPrice = entryPrice;
     if (exitPrice) trade.exitPrice = exitPrice;
@@ -318,39 +319,41 @@ app.get('/api/tags/stats', async (req, res) => {
     const emotionStats = {};
     
     trades.forEach(trade => {
-      // Setup stats
-      trade.setup.forEach(tag => {
-        if (!setupStats[tag]) {
-          setupStats[tag] = { count: 0, totalPnL: 0, wins: 0, losses: 0 };
-        }
-        setupStats[tag].count++;
-        setupStats[tag].totalPnL += trade.pnl || 0;
-        if (trade.pnl > 0) setupStats[tag].wins++;
-        if (trade.pnl < 0) setupStats[tag].losses++;
-      });
+      if (trade.setup) {
+        trade.setup.forEach(tag => {
+          if (!setupStats[tag]) {
+            setupStats[tag] = { count: 0, totalPnL: 0, wins: 0, losses: 0 };
+          }
+          setupStats[tag].count++;
+          setupStats[tag].totalPnL += trade.pnl || 0;
+          if (trade.pnl > 0) setupStats[tag].wins++;
+          if (trade.pnl < 0) setupStats[tag].losses++;
+        });
+      }
       
-      // Mistake stats
-      trade.mistakes.forEach(tag => {
-        if (!mistakeStats[tag]) {
-          mistakeStats[tag] = { count: 0, totalPnL: 0 };
-        }
-        mistakeStats[tag].count++;
-        mistakeStats[tag].totalPnL += trade.pnl || 0;
-      });
+      if (trade.mistakes) {
+        trade.mistakes.forEach(tag => {
+          if (!mistakeStats[tag]) {
+            mistakeStats[tag] = { count: 0, totalPnL: 0 };
+          }
+          mistakeStats[tag].count++;
+          mistakeStats[tag].totalPnL += trade.pnl || 0;
+        });
+      }
       
-      // Emotion stats
-      trade.emotions.forEach(tag => {
-        if (!emotionStats[tag]) {
-          emotionStats[tag] = { count: 0, totalPnL: 0, wins: 0, losses: 0 };
-        }
-        emotionStats[tag].count++;
-        emotionStats[tag].totalPnL += trade.pnl || 0;
-        if (trade.pnl > 0) emotionStats[tag].wins++;
-        if (trade.pnl < 0) emotionStats[tag].losses++;
-      });
+      if (trade.emotions) {
+        trade.emotions.forEach(tag => {
+          if (!emotionStats[tag]) {
+            emotionStats[tag] = { count: 0, totalPnL: 0, wins: 0, losses: 0 };
+          }
+          emotionStats[tag].count++;
+          emotionStats[tag].totalPnL += trade.pnl || 0;
+          if (trade.pnl > 0) emotionStats[tag].wins++;
+          if (trade.pnl < 0) emotionStats[tag].losses++;
+        });
+      }
     });
     
-    // Calculate win rates
     Object.keys(setupStats).forEach(tag => {
       setupStats[tag].winRate = setupStats[tag].count > 0 
         ? (setupStats[tag].wins / setupStats[tag].count) * 100 
@@ -376,7 +379,7 @@ app.get('/api/tags/stats', async (req, res) => {
 });
 
 // Start server
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`Trade Journal API running on port ${PORT}`);
   console.log(`Health check: http://localhost:${PORT}/api/health`);
 });
